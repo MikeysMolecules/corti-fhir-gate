@@ -1,4 +1,50 @@
-import { redactSecrets, safeJsonParse, SecurityError } from "./security.js";
+import { redactSecrets, safeJsonParse, SecurityError, MAX_PAYLOAD_BYTES } from "./security.js";
+
+async function readBoundedText(resp, maxBytes = MAX_PAYLOAD_BYTES) {
+  const clHeader = resp.headers && resp.headers.get ? resp.headers.get("content-length") : null;
+  if (clHeader !== null && clHeader !== "") {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      if (resp.body && typeof resp.body.cancel === "function") {
+        try { await resp.body.cancel(); } catch {}
+      }
+      throw new SecurityError("RESPONSE_TOO_LARGE", `Corti response Content-Length ${cl} exceeds limit of ${maxBytes} bytes`);
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+        total += bytes.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new SecurityError("RESPONSE_TOO_LARGE", `Corti response body exceeds limit of ${maxBytes} bytes`);
+        }
+        chunks.push(bytes);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(merged);
+  }
+  const text = await resp.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    throw new SecurityError("RESPONSE_TOO_LARGE", `Corti response body exceeds limit of ${maxBytes} bytes`);
+  }
+  return text;
+}
+
 
 const ALLOWED_ENVS = new Set(["us", "eu", "fr", "dk"]);
 const TENANT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
@@ -103,7 +149,7 @@ export class CortiClient {
     if (resp.status >= 300 && resp.status < 400) {
       throw new Error(`Unexpected redirect HTTP ${resp.status} from Corti token endpoint`);
     }
-    const text = await resp.text();
+    const text = await readBoundedText(resp);
     if (!resp.ok) {
       const wwwAuth = resp.headers && resp.headers.get ? resp.headers.get("www-authenticate") : null;
       const detail = redactSecrets(wwwAuth || text.slice(0, 200), this._knownSecrets());
@@ -214,7 +260,7 @@ export class CortiClient {
       throw new Error(`Unexpected redirect HTTP ${resp.status} from Corti FHIR endpoint`);
     }
 
-    const rawText = await resp.text();
+    const rawText = await readBoundedText(resp);
     if (!resp.ok) {
       const hdr = resp.headers && resp.headers.get ? resp.headers.get("www-authenticate") : null;
       const detail = redactSecrets(hdr || rawText.slice(0, 300), this._knownSecrets());

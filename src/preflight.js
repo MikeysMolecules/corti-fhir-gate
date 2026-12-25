@@ -100,7 +100,7 @@ export function auditCortiText(filesMap) {
     }
 
     // P6: Retention policy
-    if (/X-Corti-Retention-Policy\s*["']?\s*[:=]\s*["']?none/i.test(content) || /retentionPolicy\s*["']?\s*[:=]\s*["']?none/i.test(content)) {
+    if (/X-Corti-Retention-Policy[\s"']*[:=][\s"']*none/i.test(content) || /retentionPolicy[\s"']*[:=][\s"']*none/i.test(content)) {
       sawRetentionNone = true;
     }
 

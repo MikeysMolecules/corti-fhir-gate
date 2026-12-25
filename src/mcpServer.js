@@ -146,9 +146,12 @@ export async function handleMcpRequest(rawMessage, { rootDir = process.cwd(), en
           throw new SecurityError("MISSING_TARGET", "Provide either 'path' or 'files' to audit_corti_config.");
         }
       } else if (toolName === "check_corti_auth_health") {
+        if (args.live !== undefined && typeof args.live !== "boolean") {
+          return jsonRpcError(id, -32602, "Invalid params: 'live' must be a boolean");
+        }
         const cfg = getCortiConfig(env);
         const client = new CortiClient(cfg, { fetchImpl });
-        data = await client.checkAuthHealth({ live: Boolean(args.live) });
+        data = await client.checkAuthHealth({ live: args.live === true });
       } else {
         return jsonRpcError(id, -32601, `Unknown tool: ${toolName}`);
       }

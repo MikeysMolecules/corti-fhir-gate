@@ -62,8 +62,8 @@ export function safeJsonParse(raw, { maxBytes = MAX_PAYLOAD_BYTES, maxDepth = MA
   let parsed;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new SecurityError("MALFORMED_JSON", `Malformed JSON: ${err.message}`);
+  } catch {
+    throw new SecurityError("MALFORMED_JSON", "Malformed JSON");
   }
   return sanitizeValue(parsed, 0, maxDepth);
 }

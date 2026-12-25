@@ -330,3 +330,77 @@ test("detects ambiguous onsetString date (03/04/2026) as HIGH and snake_case con
   });
   assert.ok(pre.findings.some(f => f.ruleId === "CORTI-P5-CONTEXT-TYPE-SNAKE"));
 });
+
+test("CFG-01: 200 KB crafted retention ReDoS string finishes in <50 ms", () => {
+  const payload1 = "https://api.us.corti.app/v2/ X-Corti-Retention-Policy" + " ".repeat(200_000) + "x";
+  const payload2 = "https://api.us.corti.app/v2/ retentionPolicy" + " ".repeat(200_000) + "x";
+  const t0 = performance.now();
+  const r = auditCortiText({ "a.js": payload1, "b.js": payload2 });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 50, `Expected <50ms, took ${elapsedMs.toFixed(2)}ms`);
+  assert.ok(r.findings.some(f => f.ruleId === "CORTI-P6-RETENTION-DEFAULT"));
+});
+
+test("CFG-02: CortiClient rejects oversized Content-Length and chunked stream >2 MB", async () => {
+  const clFetch = async () => new Response("{}", {
+    status: 200,
+    headers: { "content-length": String(3 * 1024 * 1024) },
+  });
+  const c1 = new CortiClient(
+    { env: "us", tenant: "base", clientId: "cid", clientSecret: "sec" },
+    { fetchImpl: clFetch }
+  );
+  await assert.rejects(() => c1.getAccessToken(), /exceeds limit/);
+
+  const streamFetch = async () => {
+    const chunk = new Uint8Array(512 * 1024);
+    let sent = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (sent >= 5) { controller.close(); return; }
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  const c2 = new CortiClient(
+    { env: "us", tenant: "base", clientId: "cid", clientSecret: "sec" },
+    { fetchImpl: streamFetch }
+  );
+  await assert.rejects(() => c2.getAccessToken(), /exceeds limit/);
+});
+
+test("CFG-03: malformed JSON throws fixed 'Malformed JSON' without leaking canary input", () => {
+  const canary = "SENSITIVE_CANARY_TOKEN_998877";
+  assert.throws(
+    () => safeJsonParse(`{"bad": ${canary}`),
+    (err) => err && err.code === "MALFORMED_JSON" && err.message === "Malformed JSON" && !err.message.includes(canary)
+  );
+});
+
+test("CFG-04: MCP check_corti_auth_health rejects non-boolean live values", async () => {
+  const badStr = await handleMcpRequest(JSON.stringify({
+    jsonrpc: "2.0",
+    id: 41,
+    method: "tools/call",
+    params: { name: "check_corti_auth_health", arguments: { live: "true" } },
+  }));
+  assert.equal(badStr.error.code, -32602);
+
+  const badNum = await handleMcpRequest(JSON.stringify({
+    jsonrpc: "2.0",
+    id: 42,
+    method: "tools/call",
+    params: { name: "check_corti_auth_health", arguments: { live: 1 } },
+  }));
+  assert.equal(badNum.error.code, -32602);
+
+  const okFalse = await handleMcpRequest(JSON.stringify({
+    jsonrpc: "2.0",
+    id: 43,
+    method: "tools/call",
+    params: { name: "check_corti_auth_health", arguments: { live: false } },
+  }));
+  assert.equal(okFalse.result.isError, false);
+});
