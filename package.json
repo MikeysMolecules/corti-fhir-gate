@@ -1,0 +1,36 @@
+{
+  "name": "corti-fhir-gate",
+  "version": "0.1.0",
+  "description": "Zero-dependency CLI and local stdio MCP review gate for Corti Beta FHIR Extraction bundles and Corti API integrations.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "corti-fhir-gate": "./bin/corti-fhir-gate.js",
+    "corti-fhir-gate-mcp": "./bin/corti-fhir-gate-mcp.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "corti",
+    "fhir",
+    "fhir-r4",
+    "healthcare",
+    "mcp",
+    "clinical-ai",
+    "validation",
+    "ehr"
+  ]
+}
