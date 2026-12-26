@@ -131,3 +131,10 @@ export function redactSecrets(text, knownSecrets = []) {
   out = out.replace(/(client_secret|access_token|authorization)["'\s:=]+[^\s"',}&]+/gi, "$1=[REDACTED]");
   return out;
 }
+
+// CFG2-02: C0 except tab/newline, DEL, C1, bidi controls, zero-width chars, and line/paragraph separators.
+const DISPLAY_UNSAFE_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+
+export function sanitizeForDisplay(text) {
+  return String(text).replace(DISPLAY_UNSAFE_RE, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+}

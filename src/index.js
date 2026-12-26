@@ -8,6 +8,7 @@ export {
   safeReadTextFile,
   sanitizeValue,
   redactSecrets,
+  sanitizeForDisplay,
   SecurityError,
   MAX_PAYLOAD_BYTES,
   MAX_JSON_DEPTH,

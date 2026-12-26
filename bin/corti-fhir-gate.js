@@ -10,7 +10,27 @@ import {
   safeJsonParse,
   safeReadTextFile,
   redactSecrets,
+  sanitizeForDisplay,
 } from "../src/index.js";
+
+
+function writeOut(text) {
+  process.stdout.write(sanitizeForDisplay(text));
+}
+function writeErr(text) {
+  process.stderr.write(sanitizeForDisplay(text));
+}
+function ignorePipeClose(err) {
+  if (!err || err.code !== "EPIPE") throw err;
+}
+process.stdout.on("error", ignorePipeClose);
+process.stderr.on("error", ignorePipeClose);
+
+
+function finish(code) {
+  // CFG2-03: set exitCode instead of process.exit() so piped stdout can drain fully.
+  process.exitCode = code;
+}
 
 const VERSION = "0.1.0";
 
@@ -59,12 +79,12 @@ function loadJsonFile(filePath, rootDir) {
 async function main() {
   const { args, flags } = parseArgs(process.argv.slice(2));
   if (flags.help || flags.h || args.length === 0) {
-    process.stdout.write(HELP);
-    process.exit(0);
+    writeOut(HELP);
+    return finish(0);
   }
   if (flags.version || flags.v) {
-    process.stdout.write(`${VERSION}\n`);
-    process.exit(0);
+    writeOut(`${VERSION}\n`);
+    return finish(0);
   }
 
   const cmd = args[0];
@@ -78,17 +98,17 @@ async function main() {
     const report = validateFhirBundle(bundle, { context });
     const out = flags["propose-fixes"] ? { ...report, fixes: proposeFhirFixes(bundle, { context }) } : report;
     if (flags.json) {
-      process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+      writeOut(JSON.stringify(out, null, 2) + "\n");
     } else {
-      process.stdout.write(report.clinicianSummary + "\n");
+      writeOut(report.clinicianSummary + "\n");
       if (flags["propose-fixes"] && out.fixes.proposals.length > 0) {
-        process.stdout.write(`\nProposed fixes (${out.fixes.proposals.length}, clinician confirmation required):\n`);
+        writeOut(`\nProposed fixes (${out.fixes.proposals.length}, clinician confirmation required):\n`);
         for (const p of out.fixes.proposals) {
-          process.stdout.write(`- [${p.severity}] ${p.ruleId} @ ${p.path}: ${JSON.stringify(p.currentValue)} -> ${JSON.stringify(p.proposedValue)} (${p.reason})\n`);
+          writeOut(`- [${p.severity}] ${p.ruleId} @ ${p.path}: ${JSON.stringify(p.currentValue)} -> ${JSON.stringify(p.proposedValue)} (${p.reason})\n`);
         }
       }
     }
-    process.exit(report.passed ? 0 : 2);
+    return finish(report.passed ? 0 : 2);
   }
 
   if (cmd === "propose") {
@@ -97,28 +117,28 @@ async function main() {
     const bundle = loadJsonFile(target, rootDir);
     const result = proposeFhirFixes(bundle, { context });
     if (flags.json) {
-      process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      writeOut(JSON.stringify(result, null, 2) + "\n");
     } else {
-      process.stdout.write(`Fix proposals: ${result.proposalCount} (requiresClinicianConfirmation=true, mutatedInput=false)\n`);
+      writeOut(`Fix proposals: ${result.proposalCount} (requiresClinicianConfirmation=true, mutatedInput=false)\n`);
       for (const p of result.proposals) {
-        process.stdout.write(`- [${p.severity}] ${p.ruleId} @ ${p.path}: ${JSON.stringify(p.currentValue)} -> ${JSON.stringify(p.proposedValue)}\n`);
+        writeOut(`- [${p.severity}] ${p.ruleId} @ ${p.path}: ${JSON.stringify(p.currentValue)} -> ${JSON.stringify(p.proposedValue)}\n`);
       }
     }
-    process.exit(result.passed ? 0 : 2);
+    return finish(result.passed ? 0 : 2);
   }
 
   if (cmd === "preflight") {
     const target = args[1] || ".";
     const result = auditCortiConfig(target, { rootDir });
     if (flags.json) {
-      process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      writeOut(JSON.stringify(result, null, 2) + "\n");
     } else {
-      process.stdout.write(`Corti Preflight: ${result.passed ? "PASS" : "BLOCKED"} (files=${result.filesScanned}, CRITICAL=${result.summary.critical} HIGH=${result.summary.high} MEDIUM=${result.summary.medium} LOW=${result.summary.low})\n`);
+      writeOut(`Corti Preflight: ${result.passed ? "PASS" : "BLOCKED"} (files=${result.filesScanned}, CRITICAL=${result.summary.critical} HIGH=${result.summary.high} MEDIUM=${result.summary.medium} LOW=${result.summary.low})\n`);
       for (const f of result.findings) {
-        process.stdout.write(`- [${f.severity}] ${f.ruleId} (${f.file}): ${f.message}\n`);
+        writeOut(`- [${f.severity}] ${f.ruleId} (${f.file}): ${f.message}\n`);
       }
     }
-    process.exit(result.passed ? 0 : 2);
+    return finish(result.passed ? 0 : 2);
   }
 
   if (cmd === "auth-check") {
@@ -126,11 +146,11 @@ async function main() {
     const client = new CortiClient(cfg);
     const health = await client.checkAuthHealth({ live: Boolean(flags.live) });
     if (flags.json) {
-      process.stdout.write(JSON.stringify(health, null, 2) + "\n");
+      writeOut(JSON.stringify(health, null, 2) + "\n");
     } else {
-      process.stdout.write(`Corti Auth Check (${health.mode}): ${health.ok ? "OK" : "NOT READY"} env=${health.env} tenant=${health.tenant}${health.latencyMs !== undefined ? ` http=${health.httpStatus} latency=${health.latencyMs}ms expiresIn=${health.expiresIn}s refreshToken=${health.hasRefreshToken}` : ""}\n`);
+      writeOut(`Corti Auth Check (${health.mode}): ${health.ok ? "OK" : "NOT READY"} env=${health.env} tenant=${health.tenant}${health.latencyMs !== undefined ? ` http=${health.httpStatus} latency=${health.latencyMs}ms expiresIn=${health.expiresIn}s refreshToken=${health.hasRefreshToken}` : ""}\n`);
     }
-    process.exit(health.ok ? 0 : 2);
+    return finish(health.ok ? 0 : 2);
   }
 
   if (cmd === "extract-and-review") {
@@ -165,12 +185,12 @@ async function main() {
       ...(flags["propose-fixes"] ? { fixes: proposeFhirFixes(extracted.response, { context }) } : {}),
     };
     if (flags.json) {
-      process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+      writeOut(JSON.stringify(out, null, 2) + "\n");
     } else {
-      process.stdout.write(`Live Corti FHIR Extraction: HTTP ${extracted.httpStatus} (${extracted.latencyMs}ms, retention=${extracted.retentionPolicy})\n`);
-      process.stdout.write(report.clinicianSummary + "\n");
+      writeOut(`Live Corti FHIR Extraction: HTTP ${extracted.httpStatus} (${extracted.latencyMs}ms, retention=${extracted.retentionPolicy})\n`);
+      writeOut(report.clinicianSummary + "\n");
     }
-    process.exit(report.passed ? 0 : 2);
+    return finish(report.passed ? 0 : 2);
   }
 
   throw new Error(`Unknown command: ${cmd}`);
@@ -178,6 +198,6 @@ async function main() {
 
 main().catch((err) => {
   const safeMsg = redactSecrets(err && err.message ? err.message : String(err), [process.env.CORTI_CLIENT_SECRET || ""]);
-  process.stderr.write(`Error: ${safeMsg}\n`);
-  process.exit(1);
+  writeErr(`Error: ${safeMsg}\n`);
+  return finish(1);
 });

@@ -238,44 +238,124 @@ export function auditCortiText(filesMap) {
   };
 }
 
+function relName(root, full) {
+  const rel = path.relative(root, full);
+  return rel === "" ? path.basename(full) : rel;
+}
+
+function markIncomplete(skipped, file, reason) {
+  skipped.push({ file, reason });
+}
+
+/**
+ * CFG2-01: an incomplete scan must never report PASS.
+ */
+function finishAudit(filesMap, skipped) {
+  const result = auditCortiText(filesMap);
+  if (skipped.length === 0) {
+    return { ...result, complete: true, filesSkipped: 0, skipped: [] };
+  }
+  const reasons = skipped.map((s) => `${s.file}: ${s.reason}`).join("; ");
+  const findings = [
+    ...result.findings,
+    {
+      severity: "HIGH",
+      ruleId: "CORTI-PREFLIGHT-INCOMPLETE",
+      file: skipped[0].file || "(scan)",
+      message: `Preflight scan incomplete (${skipped.length} skipped or unscanned): ${reasons}`,
+      remediation: "Make every source file readable and within the size and file-count limits, then rerun preflight. An incomplete scan cannot PASS.",
+    },
+  ];
+  findings.sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
+  const summary = { ...result.summary, high: result.summary.high + 1 };
+  return {
+    ...result,
+    passed: false,
+    complete: false,
+    filesSkipped: skipped.length,
+    skipped,
+    summary,
+    findings,
+  };
+}
+
 /**
  * Audit a file or directory on disk (with safe path containment inside rootDir).
+ * CFG2-01: skipped files, unreadable entries, skipped symlinks, and a reached file-count cap fail closed.
  */
 export function auditCortiConfig(targetPath, { rootDir = process.cwd() } = {}) {
   const resolved = safeResolvePath(targetPath, rootDir);
   const stat = fs.statSync(resolved);
   const filesMap = Object.create(null);
+  const skipped = [];
 
   if (stat.isFile()) {
-    if (stat.size <= MAX_PAYLOAD_BYTES) {
-      filesMap[path.basename(resolved)] = fs.readFileSync(resolved, "utf8");
+    if (stat.size > MAX_PAYLOAD_BYTES) {
+      markIncomplete(skipped, path.basename(resolved), `file exceeds ${MAX_PAYLOAD_BYTES} byte scan limit`);
+    } else {
+      try {
+        filesMap[path.basename(resolved)] = fs.readFileSync(resolved, "utf8");
+      } catch (err) {
+        markIncomplete(skipped, path.basename(resolved), `unreadable file (${err && err.code ? err.code : "read error"})`);
+      }
     }
-    return auditCortiText(filesMap);
+    return finishAudit(filesMap, skipped);
   }
 
   const queue = [resolved];
   let count = 0;
-  while (queue.length > 0 && count < MAX_FILES) {
+  let capped = false;
+  while (queue.length > 0 && !capped) {
     const dir = queue.shift();
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const ent of entries) {
-      if (count >= MAX_FILES) break;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      markIncomplete(skipped, relName(resolved, dir), `unreadable directory (${err && err.code ? err.code : "read error"})`);
+      continue;
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const ent = entries[i];
       if (SKIP_DIRS.has(ent.name)) continue;
-      if (ent.isSymbolicLink()) continue; // never follow symlinks during directory walk
       const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        markIncomplete(skipped, relName(resolved, full), "symlink skipped and not scanned");
+        continue;
+      }
       if (ent.isDirectory()) {
         queue.push(full);
-      } else if (ent.isFile()) {
-        const ext = path.extname(ent.name).toLowerCase();
-        if (!ALLOWED_EXTS.has(ext) && ent.name !== ".env.example") continue;
-        const st = fs.statSync(full);
-        if (st.size > MAX_FILE_BYTES) continue;
-        const rel = path.relative(resolved, full);
-        filesMap[rel] = fs.readFileSync(full, "utf8");
+        continue;
+      }
+      if (!ent.isFile()) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (!ALLOWED_EXTS.has(ext) && ent.name !== ".env.example") continue;
+      if (count >= MAX_FILES) {
+        capped = true;
+        markIncomplete(skipped, relName(resolved, full), `file-count cap of ${MAX_FILES} reached with files left unscanned`);
+        break;
+      }
+      let st;
+      try {
+        st = fs.statSync(full);
+      } catch (err) {
+        markIncomplete(skipped, relName(resolved, full), `unreadable file (${err && err.code ? err.code : "stat error"})`);
+        continue;
+      }
+      if (st.size > MAX_FILE_BYTES) {
+        markIncomplete(skipped, relName(resolved, full), `file exceeds ${MAX_FILE_BYTES} byte directory scan limit`);
+        continue;
+      }
+      try {
+        filesMap[relName(resolved, full)] = fs.readFileSync(full, "utf8");
         count += 1;
+      } catch (err) {
+        markIncomplete(skipped, relName(resolved, full), `unreadable file (${err && err.code ? err.code : "read error"})`);
       }
     }
   }
+  if (capped && queue.length > 0) {
+    markIncomplete(skipped, relName(resolved, queue[0]), `file-count cap of ${MAX_FILES} reached with directories left unscanned`);
+  }
 
-  return auditCortiText(filesMap);
+  return finishAudit(filesMap, skipped);
 }

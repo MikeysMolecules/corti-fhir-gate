@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import { handleMcpRequest } from "../src/mcpServer.js";
-import { MAX_PAYLOAD_BYTES, redactSecrets } from "../src/security.js";
+import { MAX_PAYLOAD_BYTES, redactSecrets, sanitizeForDisplay } from "../src/security.js";
+
+// CFG2-05: a closed stdout pipe must not crash the MCP server.
+process.stdout.on("error", (err) => {
+  if (err && err.code === "EPIPE") process.exit(0);
+});
 
 const rootDir = process.env.CORTI_GATE_ROOT || process.cwd();
 let buffer = "";
@@ -9,7 +14,7 @@ process.stdin.setEncoding("utf8");
 
 function send(obj) {
   if (!obj) return;
-  process.stdout.write(JSON.stringify(obj) + "\n");
+  process.stdout.write(sanitizeForDisplay(JSON.stringify(obj)) + "\n");
 }
 
 async function processLine(line) {
